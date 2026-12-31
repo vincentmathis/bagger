@@ -96,6 +96,33 @@ function get_config($name, $default) {
     if ($null -eq $BaggerConfig[$name] -and $null -ne $default) { return $default }
     return $BaggerConfig[$name]
 }
+function Find-BucketDirectory {
+    <#
+    .DESCRIPTION
+        Return full path for bucket with given name.
+        Main bucket will be returned as default.
+    .PARAMETER Name
+        Name of bucket.
+    .PARAMETER Root
+        Root folder of bucket repository will be returned instead of 'bucket' subdirectory (if exists).
+    #>
+    param(
+        [string] $Name = 'main',
+        [switch] $Root
+    )
+
+    # Handle info passing empty string as bucket ($install.bucket)
+    if (($null -eq $Name) -or ($Name -eq '')) {
+        $Name = 'main'
+    }
+    $bucket = "$bucketsdir\$Name"
+
+    if ((Test-Path "$bucket\bucket") -and !$Root) {
+        $bucket = "$bucket\bucket"
+    }
+
+    return $bucket
+}
 function shim($path, $global, $name, $arg) {
     # Bagger creates shims in Rust after the hook script runs
     # (shim::add), so this is a no-op kept for manifest compatibility.
@@ -948,7 +975,7 @@ mod tests {
             &session,
             &pkg,
             "install",
-            &["Get-Command Expand-7zipArchive, Expand-MsiArchive, Expand-InnoArchive, Expand-DarkArchive, Expand-ZipArchive, Expand-ZstdArchive, Get-HelperPath, Invoke-ExternalCommand, uninstall_rm, abort, warn, error, info, success, movedir, ensure, fname, Add-Path, Remove-Path, Get-EnvVar, Set-EnvVar, Test-HelperInstalled -ErrorAction Stop | ForEach-Object { $_.Name }"],
+            &["Get-Command Expand-7zipArchive, Expand-MsiArchive, Expand-InnoArchive, Expand-DarkArchive, Expand-ZipArchive, Expand-ZstdArchive, Get-HelperPath, Invoke-ExternalCommand, uninstall_rm, abort, warn, error, info, success, movedir, ensure, fname, Add-Path, Remove-Path, Get-EnvVar, Set-EnvVar, Test-HelperInstalled, Find-BucketDirectory -ErrorAction Stop | ForEach-Object { $_.Name }"],
             &std::env::temp_dir(),
         )
         .expect("helpers should be defined");
@@ -975,9 +1002,43 @@ mod tests {
             "Get-EnvVar",
             "Set-EnvVar",
             "Test-HelperInstalled",
+            "Find-BucketDirectory",
         ] {
             assert!(out.contains(name), "missing helper {name}");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn find_bucket_directory_matches_scoop() {
+        let session = Session::new();
+        let pkg = test_package();
+        let script = r#"
+$base = Join-Path $env:TEMP 'bagger-find-bucket-test'
+if (Test-Path $base) { Remove-Item $base -Recurse -Force }
+New-Item -ItemType Directory "$base\apps\bucket" -Force | Out-Null
+New-Item -ItemType Directory "$base\main\bucket" -Force | Out-Null
+New-Item -ItemType Directory "$base\flat" -Force | Out-Null
+$bucketsdir = $base
+"root=$(Find-BucketDirectory -Root -Name apps)"
+"manifests=$(Find-BucketDirectory -Name apps)"
+"default=$(Find-BucketDirectory)"
+"empty=$(Find-BucketDirectory -Name '')"
+"flat=$(Find-BucketDirectory -Name flat)"
+Remove-Item $base -Recurse -Force
+"#;
+        let out = invoke_script_capture(&session, &pkg, "install", &[script], &std::env::temp_dir())
+            .expect("Find-BucketDirectory should run");
+        let root = std::env::temp_dir().join("bagger-find-bucket-test");
+        assert!(out.contains(&format!("root={}", root.join("apps").display())), "{out}");
+        assert!(
+            out.contains(&format!("manifests={}", root.join("apps").join("bucket").display())),
+            "{out}"
+        );
+        let main = root.join("main").join("bucket");
+        assert!(out.contains(&format!("default={}", main.display())), "{out}");
+        assert!(out.contains(&format!("empty={}", main.display())), "{out}");
+        assert!(out.contains(&format!("flat={}", root.join("flat").display())), "{out}");
     }
 
     #[test]
